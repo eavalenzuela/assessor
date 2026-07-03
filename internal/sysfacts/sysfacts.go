@@ -39,9 +39,41 @@ func Gather(version string) Facts {
 	if b, err := os.ReadFile("/etc/machine-id"); err == nil {
 		f.Host.MachineID = strings.TrimSpace(string(b))
 	}
+	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		f.Host.BootID = strings.TrimSpace(string(b))
+	}
 	parseOSRelease(&f)
 	detectTooling(&f)
+	detectVirt(&f)
 	return f
+}
+
+// detectVirt fills HostInfo.Virt (hypervisor) and HostInfo.Container so a
+// report records what kind of machine it describes — a finding set from a
+// container or VM reads very differently from bare metal.
+func detectVirt(f *Facts) {
+	if out, err := exec.Command("systemd-detect-virt", "--vm").Output(); err == nil {
+		if v := strings.TrimSpace(string(out)); v != "" && v != "none" {
+			f.Host.Virt = v
+		}
+	}
+	switch {
+	case fileExists("/.dockerenv"):
+		f.Host.Container = "docker"
+	case fileExists("/run/.containerenv"):
+		f.Host.Container = "podman"
+	default:
+		if out, err := exec.Command("systemd-detect-virt", "--container").Output(); err == nil {
+			if v := strings.TrimSpace(string(out)); v != "" && v != "none" {
+				f.Host.Container = v
+			}
+		}
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func parseOSRelease(f *Facts) {

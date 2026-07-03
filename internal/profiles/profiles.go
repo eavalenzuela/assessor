@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/t3rmit3/assessor/internal/finding"
+	profilesfs "github.com/t3rmit3/assessor/profiles"
 )
 
 // Profile is the on-disk schema for profiles/<name>.yaml. Each field is
@@ -21,10 +22,12 @@ type Profile struct {
 	ExcludeIDs     []string `yaml:"exclude_ids"`
 }
 
-// Load reads a profile from a YAML file. If the path doesn't exist and
-// `name` matches a check's inline profile metadata, returns a synthetic
-// profile that matches by name only (the engine then uses the legacy
-// `Metadata.Profiles` field for filtering).
+// Load reads a profile from a YAML file. If the path doesn't exist, the
+// profiles embedded in the binary are tried next — the default --profile-dir
+// is relative, so a standalone binary run from any other cwd would otherwise
+// silently lose the shipped server/workstation/cis-l1 definitions. If no
+// embedded profile matches either, returns a synthetic profile that matches
+// by name only (the engine then uses the legacy `Metadata.Profiles` field).
 func Load(dir, name string) (*Profile, error) {
 	if name == "" {
 		return nil, nil
@@ -32,12 +35,17 @@ func Load(dir, name string) (*Profile, error) {
 	path := filepath.Join(dir, name+".yaml")
 	b, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		eb, eerr := profilesfs.FS.ReadFile(name + ".yaml")
+		if eerr != nil {
 			// Fall back to inline profile metadata. Caller will use Profile.Name
 			// as the legacy filter key.
 			return &Profile{Name: name}, nil
 		}
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		b = eb
+		path = name + ".yaml (embedded)"
 	}
 	var p Profile
 	if err := yaml.Unmarshal(b, &p); err != nil {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/t3rmit3/assessor/internal/finding"
 )
@@ -21,15 +22,26 @@ const (
 	cyan   = "\x1b[36m"
 )
 
+var (
+	colorOnce    sync.Once
+	colorEnabled bool
+)
+
+// color reports whether output should be colorized. The decision (NO_COLOR
+// plus stdout-is-a-terminal) can't change mid-run, so it is computed once
+// instead of stat()ing stdout for every colored fragment.
 func color() bool {
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	fi, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	colorOnce.Do(func() {
+		if os.Getenv("NO_COLOR") != "" {
+			return
+		}
+		fi, err := os.Stdout.Stat()
+		if err != nil {
+			return
+		}
+		colorEnabled = (fi.Mode() & os.ModeCharDevice) != 0
+	})
+	return colorEnabled
 }
 
 func c(code, s string) string {
@@ -92,7 +104,7 @@ func Write(w io.Writer, r finding.Report) error {
 				if line == "" {
 					continue
 				}
-				fmt.Fprintf(w, "         %s%s%s\n", dim, line, reset)
+				fmt.Fprintf(w, "         %s\n", c(dim, line))
 			}
 		}
 		if f.Remediation.Description != "" {

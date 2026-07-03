@@ -59,8 +59,16 @@ func NewDB() *DB {
 }
 
 func (db *DB) Add(v Vuln) {
+	// A vuln may carry several Affected entries for the same package (one per
+	// introduced/fixed interval); index it once per distinct key so Match
+	// doesn't report duplicates.
+	seen := map[string]bool{}
 	for _, a := range v.Affected {
 		key := pkgKey(a.Ecosystem, a.Package)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		db.byPackage[key] = append(db.byPackage[key], v)
 	}
 }
@@ -129,13 +137,17 @@ func affects(v Vuln, p Package) bool {
 		if eco == "" {
 			eco = canonicalEcosystem(p.Ecosystem)
 		}
+		aboveIntroduced := a.Introduced == "" || a.Introduced == "0" ||
+			CompareForEcosystem(eco, p.Version, a.Introduced) >= 0
 		if a.Fixed == "" {
-			return true
-		}
-		if CompareForEcosystem(eco, p.Version, a.Fixed) < 0 {
-			if a.Introduced == "" || CompareForEcosystem(eco, p.Version, a.Introduced) >= 0 {
+			// Open-ended range: affected from Introduced onward.
+			if aboveIntroduced {
 				return true
 			}
+			continue
+		}
+		if CompareForEcosystem(eco, p.Version, a.Fixed) < 0 && aboveIntroduced {
+			return true
 		}
 	}
 	return false
@@ -233,27 +245,64 @@ func (r osvRecord) toVuln() Vuln {
 		v.References = append(v.References, ref.URL)
 	}
 	for _, a := range r.Affected {
-		af := Affected{Ecosystem: a.Package.Ecosystem, Package: a.Package.Name}
+		base := Affected{Ecosystem: a.Package.Ecosystem, Package: a.Package.Name}
+		// An OSV range is a flat event list like
+		//   [{introduced: 0}, {fixed: 1.2}, {introduced: 2.0}, {fixed: 2.4}]
+		// describing several affected intervals. Emit one Affected per
+		// introduced/fixed pair — collapsing to a single pair would drop every
+		// branch but the last and miss packages sitting in an earlier interval.
+		var pairs []Affected
+		cur := base
+		open := false
 		for _, rng := range a.Ranges {
 			for _, e := range rng.Events {
 				if e.Introduced != "" {
-					af.Introduced = e.Introduced
+					if open {
+						pairs = append(pairs, cur) // previous interval never closed
+					}
+					cur = base
+					cur.Introduced = e.Introduced
+					open = true
 				}
 				if e.Fixed != "" {
-					af.Fixed = e.Fixed
+					cur.Fixed = e.Fixed
+					pairs = append(pairs, cur)
+					cur = base
+					open = false
 				}
 			}
+			if open {
+				pairs = append(pairs, cur) // trailing open-ended interval
+				cur = base
+				open = false
+			}
 		}
-		v.Affected = append(v.Affected, af)
+		if len(pairs) == 0 {
+			pairs = append(pairs, base) // no ranges: affected at all versions
+		}
+		v.Affected = append(v.Affected, pairs...)
 	}
 	for _, s := range r.Severity {
-		if strings.HasPrefix(s.Type, "CVSS") {
+		if !strings.HasPrefix(s.Type, "CVSS") {
+			continue
+		}
+		// Prefer a computed v3 base score; fall back to the vector heuristic
+		// for v2/v4 vectors we don't score.
+		if score, ok := CVSS3BaseScore(s.Score); ok {
+			v.CVSS = score
+			v.Severity = SeverityFromScore(score)
+			break
+		}
+		if v.Severity == "" {
 			v.Severity = mapCVSSToSeverity(s.Score)
 		}
 	}
 	return v
 }
 
+// mapCVSSToSeverity is a coarse fallback for CVSS vectors we can't score
+// (v2/v4): network-reachable high-integrity-impact vectors rank high,
+// everything else medium.
 func mapCVSSToSeverity(score string) Severity {
 	switch {
 	case strings.Contains(score, "/AV:N") && strings.Contains(score, "/I:H"):

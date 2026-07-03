@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/t3rmit3/assessor/internal/finding"
 )
@@ -20,15 +21,25 @@ const (
 	cyan   = "\x1b[36m"
 )
 
+var (
+	colorOnce    sync.Once
+	colorEnabled bool
+)
+
+// color reports whether output should be colorized; computed once — the
+// NO_COLOR/terminal decision can't change mid-run.
 func color() bool {
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	fi, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	colorOnce.Do(func() {
+		if os.Getenv("NO_COLOR") != "" {
+			return
+		}
+		fi, err := os.Stdout.Stat()
+		if err != nil {
+			return
+		}
+		colorEnabled = (fi.Mode() & os.ModeCharDevice) != 0
+	})
+	return colorEnabled
 }
 
 func c(code, s string) string {

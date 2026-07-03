@@ -22,7 +22,7 @@ baseline and see exactly what drifted.
 
 ## Features
 
-- **86 checks across 16 buckets**, each with severity, description, CIS references where
+- **87 checks across 16 buckets**, each with severity, description, CIS references where
   applicable, and concrete remediation commands.
 - **Evidence-first findings** — file/line citations, SHA-256 of inspected content, and
   raw command output attached to every finding.
@@ -58,26 +58,41 @@ This produces a standalone static binary. Move it onto the target host and run i
 # Full run with the default (server) profile, colorized TTY output
 sudo assessor run
 
-# Workstation profile, also write JSON and PDF reports
-sudo assessor run --profile workstation --json report.json --pdf report.pdf
+# Workstation profile, also write JSON, HTML, and PDF reports
+sudo assessor run --profile workstation --json report.json --html report.html --pdf report.pdf
 
 # Limit scope to specific buckets or check IDs
 sudo assessor run --bucket ssh,kernel
 sudo assessor run --id ssh.sshd.hardening --id auth.uid_zero.unique
 ```
 
-The process exits with code **2** if any check fails, making it CI-friendly.
-
-### List available checks
+The process exits with code **2** if any check fails, making it CI-friendly. Use
+`--fail-on <severity>` to gate only on failures at/above a threshold
+(`any`, `low`, `medium`, `high`, `critical`, or `never`):
 
 ```bash
-assessor list
+sudo assessor run --fail-on high    # exit 2 only for high/critical failures
+```
+
+### List and explain checks
+
+```bash
+assessor list                     # all checks, sorted by bucket then ID
+assessor list --bucket ssh,auth   # limit to bucket(s)
+assessor list --json              # machine-readable metadata
 ```
 
 ```
 ssh.sshd.hardening      [high]  ssh — sshd_config hardening directives  (server,workstation,cis-l1)
 auth.uid_zero.unique    [critical]  auth — Only one account has UID 0  (server,workstation,cis-l1)
 ...
+```
+
+`explain` prints one check's full metadata — description, severity, CIS
+references, profiles — for triaging a finding from a report:
+
+```bash
+assessor explain ssh.sshd.hardening
 ```
 
 ### Baseline and diff
@@ -94,7 +109,9 @@ sudo assessor diff --previous /var/lib/assessor/snapshot-20260101T120000Z.json -
 ```
 
 The diff reports newly-failing checks, resolved checks, status changes, and line-level
-evidence changes for tracked inventories.
+evidence changes for tracked inventories. By default the current run reuses the profile
+the snapshot was taken with, so a scoped baseline is compared like-for-like; override
+with `--profile`.
 
 ### CVE feed
 
@@ -107,6 +124,9 @@ sudo assessor cve sync --ecosystem Debian,Ubuntu
 
 # Use the cache during a run
 sudo assessor run --cve-db /var/lib/assessor/cve.json
+
+# Query the cache offline for one package/version (ecosystem auto-detected)
+assessor cve lookup openssl 3.0.2-0ubuntu1 --db /var/lib/assessor/cve.json
 ```
 
 `cve sync` defaults to `--source osv`, which pulls OSV's per-distro ecosystem
@@ -125,8 +145,10 @@ distro matching is unreliable.
 | `--id` | — | Limit to specific check ID(s) |
 | `--parallel` | `8` | Max concurrent checks |
 | `--json` | — | Write JSON report to path |
+| `--html` | — | Write standalone HTML report to path |
 | `--pdf` | — | Write PDF report to path |
 | `--cve-db` | — | Path to cached CVE feed JSON |
+| `--fail-on` | `any` | Exit 2 only for failing checks at/above this severity (`any`…`critical`, `never`) |
 | `--snapshot` | `false` | Save report as a baseline snapshot |
 | `--profile-dir` | `profiles` | Directory of profile YAML files |
 | `--skip-root-check` | `false` | Permit non-root run (debug only) |
@@ -135,7 +157,7 @@ distro matching is unreliable.
 
 | Bucket | Checks | Examples |
 |--------|:-----:|----------|
-| `auth` | 10 | unique UID 0, empty/weak passwords, sudoers NOPASSWD, PAM pwquality/faillock, shadow perms |
+| `auth` | 11 | unique UID 0, empty/weak passwords, weak stored hashes, sudoers NOPASSWD, PAM pwquality/faillock, shadow perms |
 | `ssh` | 6 | sshd hardening, authorized_keys perms, host-key algorithms, rate limits, banner |
 | `kernel` | 8 | sysctl hardening, cmdline, module signing/blocklist, lockdown mode, boot perms, GRUB password |
 | `fs` | 7 | LUKS encryption, mount hardening, SUID inventory, world-writable/unowned files, encrypted swap |
@@ -169,12 +191,14 @@ exclude_ids:
 ```
 
 Add your own profile to the `profiles/` directory (or point `--profile-dir` elsewhere)
-and select it with `--profile <name>`.
+and select it with `--profile <name>`. The shipped `server`/`workstation`/`cis-l1`
+definitions are also embedded in the binary, so a standalone `assessor` resolves them
+from any working directory; on-disk files always take precedence.
 
 ## How it works
 
 ```
-cmd/assessor       CLI (cobra): run, list, diff, cve
+cmd/assessor       CLI (cobra): run, list, explain, diff, cve
 internal/engine    check registry + parallel runner (panic-isolated, severity-sorted)
 internal/sysfacts  host facts gathered once (distro, kernel, tooling, package manager)
 internal/finding   core types: Metadata, Finding, Evidence, Report
@@ -182,7 +206,7 @@ internal/profiles  YAML profile loader + match logic
 internal/baseline  snapshot save/load + diff (incl. line-level evidence diffs)
 internal/cve       NVD/OSV ingest, version comparison, package matching
 internal/evidence  helpers for building file/line evidence
-internal/report    tty / json / pdf renderers
+internal/report    tty / json / html / pdf renderers
 checks/<bucket>    the checks themselves; each self-registers via init()
 ```
 

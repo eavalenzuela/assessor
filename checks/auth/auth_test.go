@@ -199,3 +199,57 @@ func TestAtoi(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyHash(t *testing.T) {
+	cases := []struct {
+		hash string
+		algo string
+		weak bool
+	}{
+		{"$y$j9T$salt$hash", "yescrypt", false},
+		{"$gy$j9T$salt$hash", "gost-yescrypt", false},
+		{"$7$C6..../....salt$hash", "scrypt", false},
+		{"$6$salt$hash", "sha512crypt", false},
+		{"$2b$10$abcdefghijklmnopqrstuv", "bcrypt", false},
+		{"$5$salt$hash", "sha256crypt", true},
+		{"$1$salt$hash", "md5crypt", true},
+		{"$sha1$40000$salt$hash", "sha1crypt", true},
+		{"$3$$8846f7eaee8fb117ad06bdd830b7586c", "nthash", true},
+		{"abJnggxhB/yWI", "descrypt", true}, // 13-char DES
+		{"$99$whatever", "unknown", true},
+	}
+	for _, tc := range cases {
+		algo, weak := classifyHash(tc.hash)
+		if algo != tc.algo || weak != tc.weak {
+			t.Errorf("classifyHash(%q) = (%s, %v), want (%s, %v)", tc.hash, algo, weak, tc.algo, tc.weak)
+		}
+	}
+}
+
+func TestScanWeakHashes(t *testing.T) {
+	shadow := `root:$6$rounds=5000$salt$hash:19000:0:99999:7:::
+legacy:$1$salt$hash:19000:0:99999:7:::
+old:abJnggxhB/yWI:19000:0:99999:7:::
+modern:$y$j9T$salt$hash:19000:0:99999:7:::
+locked:!$1$salt$hash:19000:0:99999:7:::
+nologin:*:19000:0:99999:7:::
+empty::19000:0:99999:7:::
+short
+`
+	bad, evs := scanWeakHashes(strings.NewReader(shadow), "/etc/shadow")
+	if len(bad) != 2 {
+		t.Fatalf("got %d weak accounts, want 2: %v", len(bad), bad)
+	}
+	if bad[0] != "legacy (md5crypt)" || bad[1] != "old (descrypt)" {
+		t.Errorf("bad = %v, want [legacy (md5crypt) old (descrypt)]", bad)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("evidence count = %d, want 2", len(evs))
+	}
+	// Evidence must name the algorithm but never leak hash material.
+	for _, ev := range evs {
+		if strings.Contains(ev.Content, "salt") || strings.Contains(ev.Content, "abJnggxhB") {
+			t.Errorf("evidence leaks hash material: %q", ev.Content)
+		}
+	}
+}

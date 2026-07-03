@@ -1,7 +1,10 @@
 package baseline
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/t3rmit3/assessor/internal/finding"
 )
@@ -120,5 +123,47 @@ func TestEvidenceDiff_NoChange(t *testing.T) {
 	d := Compare(prev, cur)
 	if len(d.EvidenceChanges) != 0 {
 		t.Errorf("got %d evidence changes, want 0; %+v", len(d.EvidenceChanges), d.EvidenceChanges)
+	}
+}
+
+// Latest must only consider snapshot-*.json — the default dir also holds the
+// `cve sync` cache (cve.json), which must never be loaded as a baseline even
+// when it is the newest file.
+func TestLatestIgnoresNonSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "snapshot-20260101T000000Z.json")
+	newer := filepath.Join(dir, "snapshot-20260201T000000Z.json")
+	for i, p := range []string{old, newer} {
+		if err := os.WriteFile(p, []byte("{}"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		// Ensure distinct, ordered mtimes regardless of filesystem resolution.
+		mt := time.Now().Add(time.Duration(i-10) * time.Hour)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Newest file overall, but not a snapshot.
+	decoy := filepath.Join(dir, "cve.json")
+	if err := os.WriteFile(decoy, []byte("[]"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Latest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != newer {
+		t.Errorf("Latest = %q, want %q", got, newer)
+	}
+}
+
+func TestLatestNoSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cve.json"), []byte("[]"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Latest(dir); err == nil {
+		t.Error("expected error when dir has no snapshot-*.json files")
 	}
 }

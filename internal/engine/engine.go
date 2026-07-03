@@ -68,8 +68,29 @@ func Run(ctx context.Context, opts Options) (finding.Report, error) {
 	sem := make(chan struct{}, opts.Parallelism)
 	var wg sync.WaitGroup
 	for i, c := range checks {
+		// Stop dispatching once the context is cancelled (Ctrl-C, SIGTERM):
+		// undispatched checks are reported as skipped instead of blocking the
+		// run until every remaining check completes. The explicit Err() check
+		// makes an already-cancelled context deterministic; the select handles
+		// cancellation arriving while we wait on a semaphore slot.
+		skip := func() {
+			results[i] = finding.Finding{
+				Meta:    c.Meta(),
+				Status:  finding.StatusSkipped,
+				Message: fmt.Sprintf("run cancelled before check started: %v", ctx.Err()),
+			}
+		}
+		if ctx.Err() != nil {
+			skip()
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			skip()
+			continue
+		case sem <- struct{}{}:
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(i int, c Check) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -84,7 +105,13 @@ func Run(ctx context.Context, opts Options) (finding.Report, error) {
 			}()
 			start := time.Now()
 			f := c.Run(ctx, facts)
-			f.Meta = c.Meta()
+			// Backfill static metadata, but keep a severity the check escalated
+			// dynamically (e.g. sshd hardening raising to the worst broken rule).
+			meta := c.Meta()
+			if f.Meta.Severity != "" {
+				meta.Severity = f.Meta.Severity
+			}
+			f.Meta = meta
 			f.StartedAt = start
 			f.Duration = time.Since(start).String()
 			results[i] = f

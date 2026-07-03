@@ -128,3 +128,55 @@ func (panickyCheck) Meta() finding.Metadata { return finding.Metadata{ID: "p.1",
 func (panickyCheck) Run(_ context.Context, _ sysfacts.Facts) finding.Finding {
 	panic("boom")
 }
+
+type escalatingCheck struct{}
+
+func (escalatingCheck) Meta() finding.Metadata {
+	return finding.Metadata{ID: "e.1", Bucket: "x", Severity: finding.SevLow, Title: "escalates"}
+}
+func (escalatingCheck) Run(_ context.Context, _ sysfacts.Facts) finding.Finding {
+	f := finding.Finding{Status: finding.StatusFail}
+	f.Meta.Severity = finding.SevCritical // dynamic escalation, e.g. worst broken rule
+	return f
+}
+
+// The engine backfills static metadata onto results but must not clobber a
+// severity the check escalated dynamically.
+func TestRunPreservesEscalatedSeverity(t *testing.T) {
+	registry = nil
+	Register(escalatingCheck{})
+	rep, err := Run(context.Background(), Options{Parallelism: 1, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 {
+		t.Fatalf("got %d findings", len(rep.Findings))
+	}
+	f := rep.Findings[0]
+	if f.Meta.Severity != finding.SevCritical {
+		t.Errorf("severity = %s, want critical (escalation clobbered)", f.Meta.Severity)
+	}
+	if f.Meta.ID != "e.1" || f.Meta.Title != "escalates" {
+		t.Errorf("static metadata not backfilled: %+v", f.Meta)
+	}
+}
+
+func TestRunCancelledContextSkipsChecks(t *testing.T) {
+	registry = nil
+	Register(fakeCheck{meta: finding.Metadata{ID: "c.1", Bucket: "x"}, status: finding.StatusPass})
+	Register(fakeCheck{meta: finding.Metadata{ID: "c.2", Bucket: "x"}, status: finding.StatusPass})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rep, err := Run(ctx, Options{Parallelism: 1, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 2 {
+		t.Fatalf("got %d findings, want 2", len(rep.Findings))
+	}
+	for _, f := range rep.Findings {
+		if f.Status != finding.StatusSkipped {
+			t.Errorf("%s status = %s, want skipped", f.Meta.ID, f.Status)
+		}
+	}
+}

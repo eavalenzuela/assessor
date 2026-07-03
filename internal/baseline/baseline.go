@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/t3rmit3/assessor/internal/finding"
@@ -40,6 +41,9 @@ func Load(path string) (finding.Report, error) {
 	return r, json.Unmarshal(b, &r)
 }
 
+// Latest returns the newest snapshot file in dir. Only `snapshot-*.json`
+// files are considered — the default dir also hosts other artifacts (the
+// `cve sync` cache, for one) that must not be mistaken for a baseline.
 func Latest(dir string) (string, error) {
 	if dir == "" {
 		dir = DefaultDir
@@ -54,13 +58,17 @@ func Latest(dir string) (string, error) {
 		if e.IsDir() {
 			continue
 		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "snapshot-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 		if info.ModTime().After(newestTime) {
 			newestTime = info.ModTime()
-			newest = filepath.Join(dir, e.Name())
+			newest = filepath.Join(dir, name)
 		}
 	}
 	if newest == "" {
